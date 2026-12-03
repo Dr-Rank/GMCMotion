@@ -1300,12 +1300,21 @@ public:
 
 	// Where the capsule should be (location = capsule centre, only the yaw of the rotation is used). Local, set every
 	// frame by the ragdoll component on every machine. bHold keeps the capsule where it is (get-up montage).
+	// The target is limited to the capsule's own last-frame motion plus RagdollCapsuleCatchUpSpeed (a jump of the target,
+	// e.g. a tackle's root handing over to the falling body's pelvis, is reached over a few frames instead of one), and the
+	// capsule's velocity is how fast the target moves frame to frame (not the gap closed in a move).
 	void SetRagdollCapsuleTarget(const FTransform& Target, bool bHold);
 	// Same, with the velocity the capsule has on its way (a montage path: smart objects). Without it the velocity is the
 	// move's jump to the target over the move's time, which explodes when the moves of several frames arrive in one batch
 	// (220 ms ping) and carried the pawn metres forward when the mode ended (walk exit of a bench, 2026-10-01).
 	void SetRagdollCapsuleTargetWithVelocity(const FTransform& Target, const FVector& InVelocity);
-	void ClearRagdollCapsuleTarget() { bHasRagdollCapsuleTarget = false; bHasRagdollCapsuleVelocity = false; }
+	void ClearRagdollCapsuleTarget() { bHasRagdollCapsuleTarget = false; bHasRagdollCapsuleVelocity = false; bHasRagdollFollowTarget = false; }
+
+	// How much faster (cm/s) than its own last frame's motion the capsule may move toward its ragdoll target. A target
+	// that moves as the capsule already does is followed exactly; one that jumps (30-35 cm when a tackle hands over to
+	// the falling body) is reached over a few frames, as a kinematic physics follow does. 0 = no limit.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll", meta = (ClampMin = "0", Units = "cm/s"))
+	float RagdollCapsuleCatchUpSpeed = 400.f;
 
 	// Location / rotation tolerances while the ragdoll drives the capsule (and for TraversalToleranceGraceTime after).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll", meta = (ClampMin = "0"))
@@ -1592,6 +1601,14 @@ private:
 	bool bHoldRagdollCapsule = false;
 	FVector RagdollCapsuleVelocity = FVector::ZeroVector;
 	bool bHasRagdollCapsuleVelocity = false;
+	// SetRagdollCapsuleTarget's per-frame follow state (see RagdollCapsuleCatchUpSpeed).
+	FVector RagdollFrameStartCapsule = FVector::ZeroVector;
+	FVector RagdollPreviousFrameCapsule = FVector::ZeroVector;
+	FVector RagdollFrameTarget = FVector::ZeroVector;
+	FVector RagdollPreviousFrameTarget = FVector::ZeroVector;
+	uint64 RagdollLastFollowFrame = 0;
+	bool bHasRagdollFollowTarget = false;
+	void SetRagdollCapsuleTargetRaw(const FTransform& Target, bool bHold);
 
 	// PhysicsCustom for RagdollMovementMode: puts the capsule on the ragdoll target (no sweep, the body already
 	// resolved the collisions), yaw only.

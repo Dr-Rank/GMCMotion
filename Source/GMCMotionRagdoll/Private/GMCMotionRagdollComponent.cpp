@@ -1538,6 +1538,13 @@ void UGMCMotionRagdollComponent::EnterRagdollLocal(bool bDead)
 	SetMeshAttachmentsIgnoreCamera(true);
 	// Simulate now (the controls only switch the bodies when they tick, an impulse given before would be lost).
 	const bool bBodiesWereKinematic = AppliedPhysicsProfile != ProfilePhysicalAnimation;
+	// The ragdoll starts from where the bodies are. Kinematic bodies can have stopped following the animation (a hit's
+	// temporary bodies on a client's copy of a tackler: 10-16 cm off its pose, the whole body jumped 24 cm as it went
+	// down - TAUP gmcpass_gmc21): first put them on the pose being shown.
+	if (bBodiesWereKinematic)
+	{
+		Mesh->UpdateKinematicBonesToAnim(Mesh->GetComponentSpaceTransforms(), ETeleportType::TeleportPhysics, false, EAllowKinematicDeferral::DisallowDeferral);
+	}
 	Mesh->SetSimulatePhysics(true);
 	if (bBodiesWereKinematic)
 	{
@@ -2424,6 +2431,15 @@ void UGMCMotionRagdollComponent::ClientFollowPose(float DeltaTime)
 	}
 
 	const int32 Count = FMath::Min(Target.Num(), Mesh->Bodies.Num());
+	// The takeover: until now this machine animated the body itself, around its own capsule, and the server's body can be
+	// a metre away from it (a tackle's victim on its own client: 75-107 cm, TAUP gmcpass_chaos2/gmc20/gmcloco).
+	// Teleporting that far showed as one jump of the whole body; it is steered over a few frames instead, closing slower
+	// at first (HandoverClosingTime) and easing back to SteeringTime by the window's end.
+	const bool bHandover = SinceStart < HandoverSteeringTime;
+	const float Snap = bHandover ? FMath::Max(SnapDistance, HandoverSnapDistance) : SnapDistance;
+	const float Steer = bHandover && HandoverSteeringTime > 0.f
+		? FMath::Lerp(FMath::Max(HandoverClosingTime, SteeringTime), SteeringTime, (float)(SinceStart / HandoverSteeringTime))
+		: SteeringTime;
 	double ErrorSum = 0.;
 	int32 Snaps = 0, Steered = 0;
 	for (int32 i = 0; i < Count; ++i)
@@ -2438,18 +2454,15 @@ void UGMCMotionRagdollComponent::ClientFollowPose(float DeltaTime)
 		const FVector Error = Target[i].GetLocation() - Current.GetLocation();
 		ErrorSum += Error.Size();
 		++Steered;
-		if (Error.SizeSquared() > FMath::Square(SnapDistance))
+		if (Error.SizeSquared() > FMath::Square(Snap))
 		{
 			++Snaps;
-		}
-		if (Error.SizeSquared() > FMath::Square(SnapDistance))
-		{
 			Body->SetBodyTransform(Target[i], ETeleportType::TeleportPhysics);
 			continue;
 		}
 		// Velocity steering: the server's velocity plus closing the gap in SteeringTime. Contacts still resolve.
 		const FVector TargetVelocity = (Ahead[i].GetLocation() - Target[i].GetLocation()) / 0.05;
-		Body->SetLinearVelocity(TargetVelocity + Error / SteeringTime, false);
+		Body->SetLinearVelocity(TargetVelocity + Error / Steer, false);
 
 		const FQuat Delta = (Target[i].GetRotation() * Current.GetRotation().Inverse()).GetNormalized();
 		FVector Axis;
@@ -2467,7 +2480,7 @@ void UGMCMotionRagdollComponent::ClientFollowPose(float DeltaTime)
 		{
 			AheadAngle -= UE_TWO_PI;
 		}
-		Body->SetAngularVelocityInRadians(AheadAxis * (AheadAngle / 0.05) + Axis * (Angle / SteeringTime), false);
+		Body->SetAngularVelocityInRadians(AheadAxis * (AheadAngle / 0.05) + Axis * (Angle / Steer), false);
 	}
 	DebugTimer += DeltaTime;
 	if (bDebug && DebugTimer >= 1.f)

@@ -72,9 +72,14 @@ USceneComponent* UGMC_TrajectoryPredictor::GetVisualComponent() const
 	return Found;
 }
 
+bool UGMC_TrajectoryPredictor::IsStandingFollow() const
+{
+	return Motion && Motion->IsRagdollMode() && Motion->GetLinearVelocity_GMC().SizeSquared2D() < FMath::Square(StandingFollowSpeed);
+}
+
 void UGMC_TrajectoryPredictor::GetVelocity(FVector& OutVelocity)
 {
-	OutVelocity = Movement ? Movement->GetLinearVelocity_GMC() : FVector::ZeroVector;
+	OutVelocity = Movement && !IsStandingFollow() ? Movement->GetLinearVelocity_GMC() : FVector::ZeroVector;
 }
 
 void UGMC_TrajectoryPredictor::GetAngularVelocity(FVector& OutAngularVelocityDegrees)
@@ -131,7 +136,7 @@ void UGMC_TrajectoryPredictor::GetCurrentState(FVector& OutPosition, FQuat& OutF
 		OutPosition = FVector::ZeroVector;
 		OutFacing = FQuat::Identity;
 	}
-	OutVelocity = Movement->GetLinearVelocity_GMC();
+	OutVelocity = IsStandingFollow() ? FVector::ZeroVector : Movement->GetLinearVelocity_GMC();
 }
 
 void UGMC_TrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory, int32 NumPredictionSamples, float SecondsPerPredictionSample, int32 NumHistorySamples)
@@ -151,6 +156,18 @@ void UGMC_TrajectoryPredictor::Predict(FTransformTrajectory& InOutTrajectory, in
 
 	const FTransformTrajectorySample& Current = InOutTrajectory.Samples[NumHistorySamples];
 	const float CurrentTime = Current.TimeInSeconds;
+	if (IsStandingFollow())
+	{
+		// Standing (see StandingFollowSpeed): the future stays where the pawn is, facing as it faces.
+		const FTransformTrajectorySample Held = Current;
+		for (int32 i = 1; i <= NumPredictionSamples; ++i)
+		{
+			FTransformTrajectorySample& Future = InOutTrajectory.Samples[NumHistorySamples + i];
+			Future = Held;
+			Future.TimeInSeconds = CurrentTime + i * SecondsPerPredictionSample;
+		}
+		return;
+	}
 	FVector ProjPos = Current.Position;
 	FQuat ProjFacing = Current.Facing;
 	FVector ProjVel = Movement->GetLinearVelocity_GMC();

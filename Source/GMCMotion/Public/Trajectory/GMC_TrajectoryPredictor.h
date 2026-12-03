@@ -41,6 +41,12 @@ public:
 	virtual void GetVelocity(FVector& OutVelocity) override;
 	virtual void GetAngularVelocity(FVector& OutAngularVelocityDegrees) override;
 
+	/** A ragdoll capsule follow (get-up, interaction) slower than this is predicted standing: a get-up's target wanders at
+	 *  5-70 cm/s, and seen as walking it started a turning step as the pawn stood up. Faster follows (a tackle's lunge)
+	 *  are predicted from their velocity. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMC|Trajectory", meta = (ClampMin = "0", Units = "cm/s"))
+	float StandingFollowSpeed = 150.f;
+
 private:
 	/** Mesh driven by the owning AnimInstance (the body), else the pawn's first skeletal mesh. */
 	USceneComponent* GetVisualComponent() const;
@@ -67,4 +73,7 @@ private:
 	float GetTurnStrength(float SpeedXY) const;
 
 	bool bWarnedTrajectorySize = false;
+
+	/** In the ragdoll mode and slower than StandingFollowSpeed. */
+	bool IsStandingFollow() const;
 };

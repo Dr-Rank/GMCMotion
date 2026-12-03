@@ -621,6 +621,21 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network")
 	float SnapDistance = 60.f;
 
+	/** For this long after the ragdoll starts on a client, a body is teleported only beyond HandoverSnapDistance: the
+	 *  client animated the body itself until then, and the server's can be a metre away (a tackle's victim on its own
+	 *  screen). Closer bodies are steered there instead of jumping. */
+	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network", meta = (ClampMin = 0., Units = "s"))
+	float HandoverSteeringTime = 0.5f;
+
+	/** The teleport distance during HandoverSteeringTime (never below SnapDistance). */
+	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network", meta = (ClampMin = 0., Units = "cm"))
+	float HandoverSnapDistance = 250.f;
+
+	/** The steering time at the start of HandoverSteeringTime, easing back to SteeringTime by its end: a body that took
+	 *  over far from the server's closes that gap gently instead of in a few fast frames. */
+	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network", meta = (ClampMin = 0.01, Units = "s"))
+	float HandoverClosingTime = 0.25f;
+
 	/** A corpse stops streaming once every body stays under this speed for SettleTime. */
 	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network")
 	float SettleSpeed = 5.f;

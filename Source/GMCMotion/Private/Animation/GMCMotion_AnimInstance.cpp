@@ -328,6 +328,18 @@ void UGMCMotion_AnimInstance::UpdateLocomotionState()
 	GroundSpeed = MovementComponent->ReplicatedSpeed;
 	bIsMoving = GroundSpeed > 1.f;
 	bHasInput = MovementComponent->IsInputPresent(true);
+	// While the ragdoll owns the capsule, its capsule-follow motion is not locomotion. Fed to the graph it walked the
+	// locomotion state machine out of idle; the "transition to idle" it then picked from the ragdoll pose showed once the
+	// get-up montage ended (pelvis dip ~1.2 s, "a landing at the end of the get-up" - TAUP 2026-12-02).
+	if (MovementComponent->GetMovementMode() == UGMCMotion::RagdollMovementMode || MovementComponent->IsRagdollMode())
+	{
+		GMC_Velocity = FVector::ZeroVector;
+		InputAcceleration = 0.f;
+		Speed = 0.f;
+		GroundSpeed = 0.f;
+		bIsMoving = false;
+		bHasInput = false;
+	}
 
 	CurrentGait = MovementComponent->CurrentGait;
 	CurrentStance = MovementComponent->CurrentStance;

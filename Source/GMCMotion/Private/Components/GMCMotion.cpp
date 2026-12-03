@@ -88,6 +88,12 @@ bool UGMCMotion::UpdateMovementModeDynamic_Implementation(FGMC_FloorParams& Floo
 		{
 			// Back to the base update, which grounds the pawn on the floor under the capsule.
 			SetMovementMode(EGMC_MovementMode::Airborne);
+			// The pawn stands where the get-up put it. Its velocity was the follow's motion (a pawn without input faces its
+			// velocity, so it turned 40-170 deg at once), and the ground-velocity spring, which does not run in the ragdoll
+			// mode, still held the move before the knockdown (a tackler's sprint: it slid ~70 cm on - TAUP gmcpass_gmc11).
+			Velocity = FVector(0., 0., Velocity.Z);
+			InvalidateGroundVelocitySmoothing();
+			bHasRagdollFollowTarget = false;
 		}
 	}
 
@@ -618,7 +624,7 @@ void UGMCMotion::UpdateTraversalErrorTolerances(float DeltaSeconds)
 	}
 }
 
-void UGMCMotion::SetRagdollCapsuleTarget(const FTransform& Target, bool bHold)
+void UGMCMotion::SetRagdollCapsuleTargetRaw(const FTransform& Target, bool bHold)
 {
 	RagdollCapsuleTarget = Target;
 	bHasRagdollCapsuleTarget = true;
@@ -626,9 +632,58 @@ void UGMCMotion::SetRagdollCapsuleTarget(const FTransform& Target, bool bHold)
 	bHasRagdollCapsuleVelocity = false;
 }
 
+void UGMCMotion::SetRagdollCapsuleTarget(const FTransform& Target, bool bHold)
+{
+	const UWorld* World = GetWorld();
+	if (!UpdatedComponent || !World)
+	{
+		SetRagdollCapsuleTargetRaw(Target, bHold);
+		return;
+	}
+	// Per frame (the ragdoll sets its target once per frame on every machine): where the capsule started this frame and
+	// the last, and the target's last two frames.
+	const bool bWasFollowing = bHasRagdollFollowTarget;
+	const bool bConsecutive = bWasFollowing && GFrameCounter == RagdollLastFollowFrame + 1;
+	if (GFrameCounter != RagdollLastFollowFrame)
+	{
+		const FVector Current = UpdatedComponent->GetComponentLocation();
+		RagdollPreviousFrameCapsule = bConsecutive ? RagdollFrameStartCapsule : Current;
+		RagdollFrameStartCapsule = Current;
+		RagdollPreviousFrameTarget = bConsecutive ? RagdollFrameTarget : Target.GetLocation();
+		RagdollLastFollowFrame = GFrameCounter;
+	}
+	bHasRagdollFollowTarget = true;
+	// GMCMotion puts the capsule ON its target every move (no sweep): a target that jumps (a tackle's root handing over to
+	// the falling body's pelvis, 30-35 cm; a client's ragdoll taking over a metre away) stepped the capsule - camera,
+	// attachments, other players' view of it - that far in one frame (TAUP gmcpass_gmc12 / gmcloco). The capsule may move
+	// as far as it did last frame plus the catch-up allowance: steady motion passes, a jump is spread.
+	FTransform Limited = Target;
+	if (RagdollCapsuleCatchUpSpeed > 0.f)
+	{
+		const FVector Gap = Target.GetLocation() - RagdollFrameStartCapsule;
+		const double MaxStep = FVector::Dist(RagdollFrameStartCapsule, RagdollPreviousFrameCapsule) + RagdollCapsuleCatchUpSpeed * World->GetDeltaSeconds();
+		if (Gap.SizeSquared() > FMath::Square(MaxStep))
+		{
+			Limited.SetLocation(RagdollFrameStartCapsule + Gap.GetSafeNormal() * MaxStep);
+		}
+	}
+	RagdollFrameTarget = Limited.GetLocation();
+	SetRagdollCapsuleTargetRaw(Limited, bHold);
+	// The capsule's velocity is how fast its target moves, as a kinematic physics follow reports - not the gap closed in a
+	// move: a pawn standing up in place read 70-170 cm/s, the trajectory saw it walking and motion matching started a
+	// turning step as the get-up ended (one foot 20-26 cm up - TAUP gmcpass_gmc15/16).
+	const float Dt = World->GetDeltaSeconds();
+	if (!bHold && Dt > UE_KINDA_SMALL_NUMBER)
+	{
+		RagdollCapsuleVelocity = (RagdollFrameTarget - RagdollPreviousFrameTarget) / Dt;
+		bHasRagdollCapsuleVelocity = true;
+	}
+}
+
 void UGMCMotion::SetRagdollCapsuleTargetWithVelocity(const FTransform& Target, const FVector& InVelocity)
 {
-	SetRagdollCapsuleTarget(Target, false);
+	// The caller decided both (Traverse Anywhere's GMC adapter limits its own target).
+	SetRagdollCapsuleTargetRaw(Target, false);
 	RagdollCapsuleVelocity = InVelocity;
 	bHasRagdollCapsuleVelocity = true;
 }
@@ -2268,6 +2323,16 @@ void UGMCMotion::PrePhysicsUpdate_Implementation(float DeltaSeconds)
 	UpdateInputAcceleration();
 	UpdateRotationMode_CPP();
 	UpdateGroundedFacing(DeltaSeconds);
+	if (GetMovementMode() == RagdollMovementMode && UpdatedComponent)
+	{
+		// The ragdoll owns the capsule: the desired facing and the orientation intent stay on it. Intent is otherwise only
+		// recomputed on the ground, so it kept the pre-knockdown direction through the get-up: the predicted trajectory
+		// turned and motion matching played a turn-and-step right after the hand-back (TAUP gmcpass_gmc15).
+		OverridenDesiredFacing = FRotator(0., UpdatedComponent->GetComponentRotation().Yaw, 0.);
+		OrientationIntent = OverridenDesiredFacing.Vector();
+		FacingSpringPositionYaw = OverridenDesiredFacing.Yaw;
+		FacingSpringVelocityYaw = 0.f;
+	}
 	UpdateTrajectoryMetrics();
 }
 
