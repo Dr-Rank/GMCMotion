@@ -1475,6 +1475,7 @@ void UGMCMotionRagdollComponent::EnterRagdollLocal(bool bDead)
 	}
 	bLocalRagdollActive = true;
 	LocalRagdollStartTime = GetWorld()->GetTimeSeconds();
+	bHandoverConverged = false;
 	bDefaultProfilePending = false;
 
 	if (UAnimInstance* AnimInstance = Mesh->GetAnimInstance())
@@ -2436,12 +2437,31 @@ void UGMCMotionRagdollComponent::ClientFollowPose(float DeltaTime)
 	// Teleporting that far showed as one jump of the whole body; it is steered over a few frames instead, closing slower
 	// at first (HandoverClosingTime) and easing back to SteeringTime by the window's end.
 	const bool bHandover = SinceStart < HandoverSteeringTime;
-	const float Snap = bHandover ? FMath::Max(SnapDistance, HandoverSnapDistance) : SnapDistance;
+	// The larger snap distance outlives the window until every body has arrived once (bounded by HandoverMaxSteeringTime).
+	const bool bHandoverSnap = bHandover || (!bHandoverConverged && SinceStart < FMath::Max(HandoverSteeringTime, HandoverMaxSteeringTime));
+	const float Snap = bHandoverSnap ? FMath::Max(SnapDistance, HandoverSnapDistance) : SnapDistance;
 	const float Steer = bHandover && HandoverSteeringTime > 0.f
 		? FMath::Lerp(FMath::Max(HandoverClosingTime, SteeringTime), SteeringTime, (float)(SinceStart / HandoverSteeringTime))
 		: SteeringTime;
 	double ErrorSum = 0.;
 	int32 Snaps = 0, Steered = 0;
+	// A snap moves the whole body at once: one body teleported alone (a head 60 cm off while the rest had arrived) tore
+	// it from its neighbours, a visible neck snap and a first-person camera jump.
+	bool bSnapAll = false, bAllWithinSnapDistance = true;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const FBodyInstance* Body = Mesh->Bodies[i];
+		if (Body && Body->IsInstanceSimulatingPhysics())
+		{
+			const double DistSq = FVector::DistSquared(Target[i].GetLocation(), Body->GetUnrealWorldTransform().GetLocation());
+			bSnapAll |= DistSq > FMath::Square(Snap);
+			bAllWithinSnapDistance &= DistSq <= FMath::Square(SnapDistance);
+		}
+	}
+	if (bAllWithinSnapDistance && !bHandover)
+	{
+		bHandoverConverged = true;
+	}
 	for (int32 i = 0; i < Count; ++i)
 	{
 		FBodyInstance* Body = Mesh->Bodies[i];
@@ -2454,7 +2474,7 @@ void UGMCMotionRagdollComponent::ClientFollowPose(float DeltaTime)
 		const FVector Error = Target[i].GetLocation() - Current.GetLocation();
 		ErrorSum += Error.Size();
 		++Steered;
-		if (Error.SizeSquared() > FMath::Square(Snap))
+		if (bSnapAll)
 		{
 			++Snaps;
 			Body->SetBodyTransform(Target[i], ETeleportType::TeleportPhysics);

@@ -636,6 +636,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network", meta = (ClampMin = 0.01, Units = "s"))
 	float HandoverClosingTime = 0.25f;
 
+	/** After HandoverSteeringTime, HandoverSnapDistance still applies until every body has come within SnapDistance of
+	 *  the server's once, for at most this long. A single body still far off at the window's end (the head of a takedown
+	 *  victim, 60 cm away while the pelvis had arrived) was teleported alone, which showed as a neck snap. */
+	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network", meta = (ClampMin = 0., Units = "s"))
+	float HandoverMaxSteeringTime = 2.f;
+
 	/** A corpse stops streaming once every body stays under this speed for SettleTime. */
 	UPROPERTY(EditAnywhere, Category = "Ragdoll|Network")
 	float SettleSpeed = 5.f;
@@ -855,6 +861,8 @@ private:
 	double DeathFallbackTime = -1.;
 	bool bCapsuleCollisionUntilDeadTag = false;
 	double LocalRagdollStartTime = 0.;
+	/** Every simulating body has been within SnapDistance of the server's since the ragdoll started on this client. */
+	bool bHandoverConverged = false;
 	EGMCMotionRagdollPhase LocalPhase = EGMCMotionRagdollPhase::None;
 	uint8 LocalSerial = 0;
 	bool bLocalRagdollActive = false;
