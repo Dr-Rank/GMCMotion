@@ -1310,6 +1310,22 @@ public:
 	void SetRagdollCapsuleTargetWithVelocity(const FTransform& Target, const FVector& InVelocity);
 	void ClearRagdollCapsuleTarget() { bHasRagdollCapsuleTarget = false; bHasRagdollCapsuleVelocity = false; bHasRagdollFollowTarget = false; }
 
+	// Until the first target of a ragdoll-mode stretch arrives, the capsule keeps its horizontal velocity (swept) instead of
+	// standing still. The mode reaches an owning client by correction a frame or two before its target; standing, that
+	// client's replay lost its own run since the server's switch (a tackle's 2-frame stall, then a 1.4-1.6 m jump back).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll")
+	bool bRagdollCoastWithoutTarget = true;
+
+	// An owning client switched into the ragdoll mode by a correction keeps its own location through that replay while it
+	// has no target yet: the replay restarts from the server's state at the server's switch, ~1.5 m behind a running
+	// client, and its correction smoothing glided the pawn back that far as a tackle started (Traverse Anywhere F-055).
+	// The mode's target takes the capsule from there.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll")
+	bool bRagdollKeepClientLocationOnEntry = true;
+
+	virtual void CL_PreAdoptStateForReplay(const FGMC_Move& APMove, const FGMC_Move& SourceMove) override;
+	virtual void CL_PostReplay_Implementation() override;
+
 	// How much faster (cm/s) than its own last frame's motion the capsule may move toward its ragdoll target. A target
 	// that moves as the capsule already does is followed exactly; one that jumps (30-35 cm when a tackle hands over to
 	// the falling body) is reached over a few frames, as a kinematic physics follow does. 0 = no limit.
@@ -1598,6 +1614,8 @@ private:
 	bool bRagdollModeRequest = false;
 	FTransform RagdollCapsuleTarget = FTransform::Identity;
 	bool bHasRagdollCapsuleTarget = false;
+	bool bRagdollBeforeReplay = false;
+	FVector LocationBeforeReplay = FVector::ZeroVector;
 	bool bHoldRagdollCapsule = false;
 	FVector RagdollCapsuleVelocity = FVector::ZeroVector;
 	bool bHasRagdollCapsuleVelocity = false;

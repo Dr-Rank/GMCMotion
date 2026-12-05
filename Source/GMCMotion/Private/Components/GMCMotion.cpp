@@ -688,8 +688,44 @@ void UGMCMotion::SetRagdollCapsuleTargetWithVelocity(const FTransform& Target, c
 	bHasRagdollCapsuleVelocity = true;
 }
 
+void UGMCMotion::CL_PreAdoptStateForReplay(const FGMC_Move& APMove, const FGMC_Move& SourceMove)
+{
+	Super::CL_PreAdoptStateForReplay(APMove, SourceMove);
+	// The client's own values, before the server's state is adopted for the replay.
+	bRagdollBeforeReplay = bRagdollMode;
+	LocationBeforeReplay = UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
+}
+
+void UGMCMotion::CL_PostReplay_Implementation()
+{
+	Super::CL_PostReplay_Implementation();
+	// The replay that brought the ragdoll mode, before this client's ragdoll/interaction has a target: keep the location
+	// it had (bRagdollKeepClientLocationOnEntry).
+	if (bRagdollKeepClientLocationOnEntry && bRagdollMode && !bRagdollBeforeReplay && !bHasRagdollCapsuleTarget && UpdatedComponent
+		&& GetMovementMode() == RagdollMovementMode && IsAutonomousProxy())
+	{
+		SetActorLocation_GMC(LocationBeforeReplay, false);
+	}
+}
+
 void UGMCMotion::PhysicsRagdoll(float DeltaSeconds)
 {
+	if (UpdatedComponent && !bHasRagdollCapsuleTarget && !bHoldRagdollCapsule && bRagdollCoastWithoutTarget)
+	{
+		// No target yet: the mode is server-decided and reaches an owning client as a correction, a frame or two before its
+		// ragdoll/interaction gives a target. Holding then (the old behaviour) stopped the capsule for those frames and,
+		// in the replay that the correction starts, threw away the client's own run since the server's switch: a GMC
+		// client's tackle started with a 2-frame stall and a 137-155 cm jump back when GMC's correction smoothing did not
+		// cover it (Traverse Anywhere user pass F-055). The capsule keeps its velocity (swept, no gravity) until the target
+		// arrives, so the replay reproduces the run.
+		const FVector Coast = FVector(Velocity.X, Velocity.Y, 0.) * DeltaSeconds;
+		if (!Coast.IsNearlyZero())
+		{
+			FHitResult Hit(1.f);
+			SafeMoveUpdatedComponent(Coast, UpdatedComponent->GetComponentQuat(), true, Hit);
+		}
+		return;
+	}
 	Velocity = FVector::ZeroVector;
 	if (!bHasRagdollCapsuleTarget || bHoldRagdollCapsule || !UpdatedComponent)
 	{
