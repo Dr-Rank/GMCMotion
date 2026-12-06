@@ -76,7 +76,7 @@ bool UGMCMotion::UpdateMovementModeDynamic_Implementation(FGMC_FloorParams& Floo
 	}
 	if (GetMovementMode() != EGMC_MovementMode::None)
 	{
-		if (bRagdollMode)
+		if (IsRagdollFollowMove())
 		{
 			if (GetMovementMode() != RagdollMovementMode)
 			{
@@ -580,7 +580,7 @@ void UGMCMotion::UpdateTraversalErrorTolerances(float DeltaSeconds)
 		TraversalToleranceGraceRemaining = FMath::Max(0.0f, TraversalToleranceGraceRemaining - DeltaSeconds);
 	}
 	// The ragdoll's grace is longer: the get-up leaves each machine's capsule where its own body lay.
-	if (bRagdollMode)
+	if (IsRagdollFollowMove())
 	{
 		RagdollToleranceGraceRemaining = FMath::Max(1.0f, TraversalToleranceGraceTime);
 	}
@@ -589,7 +589,7 @@ void UGMCMotion::UpdateTraversalErrorTolerances(float DeltaSeconds)
 		RagdollToleranceGraceRemaining = FMath::Max(0.0f, RagdollToleranceGraceRemaining - DeltaSeconds);
 	}
 
-	const bool bRagdollWiden = bRagdollMode || RagdollToleranceGraceRemaining > 0.0f;
+	const bool bRagdollWiden = IsRagdollFollowMove() || RagdollToleranceGraceRemaining > 0.0f;
 	const bool bWiden = bRagdollWiden || bTraversalWarpActive || TraversalToleranceGraceRemaining > 0.0f;
 
 	if (bWiden)
@@ -630,6 +630,18 @@ void UGMCMotion::SetRagdollCapsuleTargetRaw(const FTransform& Target, bool bHold
 	bHasRagdollCapsuleTarget = true;
 	bHoldRagdollCapsule = bHold;
 	bHasRagdollCapsuleVelocity = false;
+	bHasRagdollLocalTarget = true;
+	bHoldRagdollLocalTarget = bHold;
+}
+
+bool UGMCMotion::IsServerForRemoteClient() const
+{
+	return PawnOwner && PawnOwner->HasAuthority() && !PawnOwner->IsLocallyControlled() && PawnOwner->GetRemoteRole() == ROLE_AutonomousProxy;
+}
+
+bool UGMCMotion::IsRagdollFollowMove() const
+{
+	return bRagdollMode || (bRagdollFollowAsInput && (bHasRagdollCapsuleTarget || (IsServerForRemoteClient() && bHasRagdollLocalTarget)));
 }
 
 void UGMCMotion::SetRagdollCapsuleTarget(const FTransform& Target, bool bHold)
@@ -710,7 +722,9 @@ void UGMCMotion::CL_PostReplay_Implementation()
 
 void UGMCMotion::PhysicsRagdoll(float DeltaSeconds)
 {
-	if (UpdatedComponent && !bHasRagdollCapsuleTarget && !bHoldRagdollCapsule && bRagdollCoastWithoutTarget)
+	// (Not for a remote client the server follows on its own target: that has a target.)
+	if (UpdatedComponent && !bHasRagdollCapsuleTarget && !bHoldRagdollCapsule && bRagdollCoastWithoutTarget
+		&& !(bRagdollFollowAsInput && IsServerForRemoteClient() && bHasRagdollLocalTarget))
 	{
 		// No target yet: the mode is server-decided and reaches an owning client as a correction, a frame or two before its
 		// ragdoll/interaction gives a target. Holding then (the old behaviour) stopped the capsule for those frames and,
@@ -718,7 +732,14 @@ void UGMCMotion::PhysicsRagdoll(float DeltaSeconds)
 		// client's tackle started with a 2-frame stall and a 137-155 cm jump back when GMC's correction smoothing did not
 		// cover it (Traverse Anywhere user pass F-055). The capsule keeps its velocity (swept, no gravity) until the target
 		// arrives, so the replay reproduces the run.
-		const FVector Coast = FVector(Velocity.X, Velocity.Y, 0.) * DeltaSeconds;
+		// Never faster than a run: a velocity taken from a follow step that jumped (a target snapping back 1.5 m) coasted a
+		// server's copy of a client ~10 m across the map mid-tackle, the server's ragdoll body with it (TA user pass ix22).
+		const FVector Coast = FVector(Velocity.X, Velocity.Y, 0.).GetClampedToMaxSize(RagdollCoastMaxSpeed) * DeltaSeconds;
+		if (Coast.SizeSquared() > FMath::Square(80.))
+		{
+			UE_LOG(LogGMCMotion, Verbose, TEXT("GMCM_RAGDOLL_BIGSTEP coast owner=%s step=%.1f vel=(%.0f,%.0f) dt=%.4f remote=%d local=%d"),
+				*GetNameSafe(GetOwner()), Coast.Size(), Velocity.X, Velocity.Y, DeltaSeconds, IsServerForRemoteClient() ? 1 : 0, bHasRagdollLocalTarget ? 1 : 0);
+		}
 		if (!Coast.IsNearlyZero())
 		{
 			FHitResult Hit(1.f);
@@ -727,15 +748,33 @@ void UGMCMotion::PhysicsRagdoll(float DeltaSeconds)
 		return;
 	}
 	Velocity = FVector::ZeroVector;
-	if (!bHasRagdollCapsuleTarget || bHoldRagdollCapsule || !UpdatedComponent)
+	// bRagdollFollowAsInput: the move's clock on the server-decided path; else (no path) this machine's own target - the
+	// server's own, with its own hold, for a remote client.
+	const bool bRemote = bRagdollFollowAsInput && IsServerForRemoteClient();
+	const bool bFollows = bRemote ? (bHasRagdollCapsuleTarget || bHasRagdollLocalTarget) : bHasRagdollCapsuleTarget;
+	const bool bHold = bRemote ? bHoldRagdollLocalTarget : bHoldRagdollCapsule;
+	if (!bFollows || bHold || !UpdatedComponent)
 	{
 		return;
 	}
+	FTransform Goal = RagdollCapsuleTarget;
+	bool bResolved = false;
+	if (bRagdollFollowAsInput && RagdollPathResolver)
+	{
+		bResolved = RagdollPathResolver(bRagdollPathValid, RagdollPathSerial, RagdollPathPosition, bRemote, Goal);
+	}
 
 	const FVector Current = UpdatedComponent->GetComponentLocation();
-	const FVector Delta = RagdollCapsuleTarget.GetLocation() - Current;
+	const FVector Delta = Goal.GetLocation() - Current;
+	if (Delta.SizeSquared2D() > FMath::Square(80.))
+	{
+		UE_LOG(LogGMCMotion, Verbose, TEXT("GMCM_RAGDOLL_BIGSTEP follow owner=%s step=%.1f from=(%.0f,%.0f) goal=(%.0f,%.0f) local=(%.0f,%.0f) resolved=%d path=%d serial=%d pos=%.3f remote=%d has=%d/%d dt=%.4f"),
+			*GetNameSafe(GetOwner()), Delta.Size2D(), Current.X, Current.Y, Goal.GetLocation().X, Goal.GetLocation().Y,
+			RagdollCapsuleTarget.GetLocation().X, RagdollCapsuleTarget.GetLocation().Y, bResolved ? 1 : 0, bRagdollPathValid ? 1 : 0,
+			int32(RagdollPathSerial), RagdollPathPosition, bRemote ? 1 : 0, bHasRagdollCapsuleTarget ? 1 : 0, bHasRagdollLocalTarget ? 1 : 0, DeltaSeconds);
+	}
 	FRotator NewRotation = UpdatedComponent->GetComponentRotation();
-	NewRotation.Yaw = RagdollCapsuleTarget.Rotator().Yaw;
+	NewRotation.Yaw = Goal.Rotator().Yaw;
 	// No sweep: the ragdoll body already resolved the collisions, the capsule only has to stay on it.
 	MoveUpdatedComponent(Delta, NewRotation.Quaternion(), false);
 	if (bHasRagdollCapsuleVelocity)
@@ -3094,6 +3133,21 @@ void UGMCMotion::BindReplicationData_Implementation()
 		EGMC_SimulationMode::PeriodicAndOnChange_Output,
 		EGMC_InterpolationFunction::NearestNeighbour
 	);
+	// The follow as client input (bRagdollFollowAsInput): whether the move follows / holds and its clock along the
+	// server-decided path - no position. Exact time: both machines evaluate the same path at it.
+	if (bRagdollFollowAsInput)
+	{
+		BindBool(bHasRagdollCapsuleTarget, EGMC_PredictionMode::ClientAuth_Input, EGMC_CombineMode::CombineIfUnchanged,
+			EGMC_SimulationMode::None, EGMC_InterpolationFunction::NearestNeighbour);
+		BindBool(bHoldRagdollCapsule, EGMC_PredictionMode::ClientAuth_Input, EGMC_CombineMode::CombineIfUnchanged,
+			EGMC_SimulationMode::None, EGMC_InterpolationFunction::NearestNeighbour);
+		BindBool(bRagdollPathValid, EGMC_PredictionMode::ClientAuth_Input, EGMC_CombineMode::CombineIfUnchanged,
+			EGMC_SimulationMode::None, EGMC_InterpolationFunction::NearestNeighbour);
+		BindByte(RagdollPathSerial, EGMC_PredictionMode::ClientAuth_Input, EGMC_CombineMode::CombineIfUnchanged,
+			EGMC_SimulationMode::None, EGMC_InterpolationFunction::NearestNeighbour);
+		BindSinglePrecisionFloat(RagdollPathPosition, EGMC_PredictionMode::ClientAuth_Input, EGMC_CombineMode::CombineIfUnchanged,
+			EGMC_SimulationMode::None, EGMC_InterpolationFunction::NearestNeighbour);
+	}
 
 	// Post-jump-over speed carry: movement-only state, carried from move to move.
 	// Ground velocity smoothing state (bSmoothGroundVelocity): carried from move to move like the velocity.
@@ -3725,8 +3779,11 @@ FVector UGMCMotion::GetOrientationIntent() const
 		return FVector::ForwardVector;
 	}
 
+	// Faces its velocity only while the player is moving it, as CMC's orient-to-movement follows acceleration: with no
+	// input a pawn that crept backwards a few cm/s as it stopped turned 180 degrees to face that way (a GMC shove, standing
+	// next to the other player, then found nobody in front and never started - TA user pass ix6/ix22).
 	const FVector Vel = GetLinearVelocity_GMC();
-	if (Vel.Size2D() > 1.0f)
+	if (Vel.Size2D() > 1.0f && !GetProcessedInputVector().IsNearlyZero())
 	{
 		FVector Dir = Vel;
 		Dir.Z = 0.0f;

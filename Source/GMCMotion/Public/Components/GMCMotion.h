@@ -1308,13 +1308,38 @@ public:
 	// move's jump to the target over the move's time, which explodes when the moves of several frames arrive in one batch
 	// (220 ms ping) and carried the pawn metres forward when the mode ended (walk exit of a bench, 2026-10-01).
 	void SetRagdollCapsuleTargetWithVelocity(const FTransform& Target, const FVector& InVelocity);
-	void ClearRagdollCapsuleTarget() { bHasRagdollCapsuleTarget = false; bHasRagdollCapsuleVelocity = false; bHasRagdollFollowTarget = false; }
+	void ClearRagdollCapsuleTarget()
+	{
+		bHasRagdollCapsuleTarget = false; bHoldRagdollCapsule = false; bHasRagdollCapsuleVelocity = false; bHasRagdollFollowTarget = false;
+		bHasRagdollLocalTarget = false; bHoldRagdollLocalTarget = false; bRagdollPathValid = false;
+	}
+
+	// Server-decided follow (owner of Traverse Anywhere, 2026-12-05: no cheating). With bRagdollFollowAsInput the moves carry
+	// only whether they follow, hold, and a clock along a path the server decides (RagdollPathResolver) - never a position.
+	// Every replay of a move and the server's simulation of a remote client's move resolve the same clock on the same path; the
+	// resolver keeps a client's clock near the server's own, and without a path the server uses its own target. The mode runs
+	// while a move follows (a remote client's: also while the server's own ragdoll does, so it cannot refuse a knockdown).
+	// Off: the server-decided mode (SetRagdollMode) with each machine's latest local target, as before.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GMCMotion|Ragdoll")
+	bool bRagdollFollowAsInput = true;
+
+	/** The path clock of this machine's own follow (set with each target): whether it has a path, its serial and time. */
+	void SetRagdollFollowClock(bool bHasPath, uint8 Serial, float Position) { bRagdollPathValid = bHasPath; RagdollPathSerial = Serial; RagdollPathPosition = Position; }
+	/** Resolves a move's path clock to the capsule (bFromRemoteClient: the server checking a remote client's clock). Set by the
+	 *  ragdoll owner (Traverse Anywhere's GMC adapter); false: no path, the machine's own target is used. */
+	TFunction<bool(bool bHasPath, uint8 Serial, float Position, bool bFromRemoteClient, FTransform& OutTarget)> RagdollPathResolver;
+	/** True when this move follows (the mode's condition). */
+	bool IsRagdollFollowMove() const;
 
 	// Until the first target of a ragdoll-mode stretch arrives, the capsule keeps its horizontal velocity (swept) instead of
 	// standing still. The mode reaches an owning client by correction a frame or two before its target; standing, that
 	// client's replay lost its own run since the server's switch (a tackle's 2-frame stall, then a 1.4-1.6 m jump back).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll")
 	bool bRagdollCoastWithoutTarget = true;
+
+	// The fastest the capsule coasts without a target (cm/s): about a sprint.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GMCMotion|Ragdoll", meta = (ClampMin = "0"))
+	float RagdollCoastMaxSpeed = 900.f;
 
 	// An owning client switched into the ragdoll mode by a correction keeps its own location through that replay while it
 	// has no target yet: the replay restarts from the server's state at the server's switch, ~1.5 m behind a running
@@ -1614,6 +1639,14 @@ private:
 	bool bRagdollModeRequest = false;
 	FTransform RagdollCapsuleTarget = FTransform::Identity;
 	bool bHasRagdollCapsuleTarget = false;
+	// This machine's own latest target and hold (never bound): the server's own for a remote client.
+	bool bHasRagdollLocalTarget = false;
+	bool bHoldRagdollLocalTarget = false;
+	// The move's path clock (bound as client input with bRagdollFollowAsInput).
+	bool bRagdollPathValid = false;
+	uint8 RagdollPathSerial = 0;
+	float RagdollPathPosition = 0.f;
+	bool IsServerForRemoteClient() const;
 	bool bRagdollBeforeReplay = false;
 	FVector LocationBeforeReplay = FVector::ZeroVector;
 	bool bHoldRagdollCapsule = false;

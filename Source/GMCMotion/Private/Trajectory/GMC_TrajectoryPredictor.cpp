@@ -74,7 +74,8 @@ USceneComponent* UGMC_TrajectoryPredictor::GetVisualComponent() const
 
 bool UGMC_TrajectoryPredictor::IsStandingFollow() const
 {
-	return Motion && Motion->IsRagdollMode() && Motion->GetLinearVelocity_GMC().SizeSquared2D() < FMath::Square(StandingFollowSpeed);
+	// Any ragdoll or interaction follow, as NP's Mover predictor does (its follow mode proposes no move): with the follow carried as client input (bRagdollFollowAsInput) bRagdollMode stays false, so this predicted the follow's velocity onward - motion matching picked a run start under a takedown and GASP's procedural feet, keyed on that animation, bent the attacker's leg ~13 cm up (TA user pass F-056, ix32-39).
+	return Motion && (Motion->IsRagdollFollowMove() || Motion->GetMovementMode() == UGMCMotion::RagdollMovementMode);
 }
 
 void UGMC_TrajectoryPredictor::GetVelocity(FVector& OutVelocity)
